@@ -1,6 +1,7 @@
+/* eslint-disable react-hooks/set-state-in-effect */
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Sun, Moon } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -35,30 +36,39 @@ function applyTheme(stored: Theme, resolved: 'light' | 'dark') {
 }
 
 export function ThemeToggle({ className }: { className?: string }) {
-  const [resolved, setResolved] = useState<'light' | 'dark'>(() => getResolvedTheme());
+  const [resolved, setResolved] = useState<'light' | 'dark'>(() => {
+    // Initialize state on server or first render
+    if (typeof window === 'undefined') return 'dark';
+    return getResolvedTheme();
+  });
   const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
-    setMounted(true);
-    const r = getResolvedTheme();
-    setResolved(r);
-    applyTheme(getStoredTheme(), r);
+    // Sync with actual stored theme on mount
+    const stored = getStoredTheme();
+    const resolvedTheme = stored === 'system' ? getSystemTheme() : stored;
+    setResolved(resolvedTheme);
+    applyTheme(stored, resolvedTheme);
   }, []);
 
-  useEffect(() => {
-    if (!mounted) return;
+  // Mount effect - runs after paint
+  useLayoutEffect(() => {
+    setMounted(true);
+    
+    // Set up listener for system theme changes
     const mq = window.matchMedia('(prefers-color-scheme: light)');
     const handler = () => {
-      const stored = getStoredTheme();
-      if (stored === 'system') {
-        const next = getSystemTheme();
-        setResolved(next);
-        applyTheme('system', next);
+      const currentStored = getStoredTheme();
+      if (currentStored === 'system') {
+        const systemTheme = getSystemTheme();
+        setResolved(systemTheme);
+        applyTheme('system', systemTheme);
       }
     };
     mq.addEventListener('change', handler);
+
     return () => mq.removeEventListener('change', handler);
-  }, [mounted]);
+  }, []);
 
   const cycle = () => {
     const stored = getStoredTheme();

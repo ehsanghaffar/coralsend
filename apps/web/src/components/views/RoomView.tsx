@@ -5,6 +5,7 @@ import { QRCodeSVG } from 'qrcode.react';
 import { useStore, type FileMetadata } from '@/store/store';
 import { getBaseUrl } from '@/lib/constants';
 import { cn } from '@/lib/utils';
+import { motion } from 'framer-motion';
 import {
   Button,
   MemberList,
@@ -15,6 +16,7 @@ import {
   ChatMessages,
   ChatInput,
   RoomSettings,
+  useToast,
 } from '@/components/ui';
 import {
   Copy,
@@ -69,22 +71,28 @@ export function RoomView({ onLeaveRoom, onShareFile, onRequestFile, onCancelDown
   const [pasteError, setPasteError] = useState<string | null>(null);
   const [isPasting, setIsPasting] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const dragCounterRef = useRef(0); // Track drag enter/leave events
   const shareUrl = currentRoom ? `${getBaseUrl()}/room/${currentRoom.id}` : '';
+  const { showToast } = useToast();
 
   // Paste from clipboard (keyboard or button): filter and share
   const processPastedFiles = useCallback(
     (files: File[]) => {
       const accepted = files.filter((file) => acceptFileByFilter(file, pasteTypeFilter));
       accepted.forEach((file) => onShareFile(file));
+      if (accepted.length > 0) {
+        showToast(`Pasted ${accepted.length} file${accepted.length > 1 ? 's' : ''}`, 'success');
+      }
       if (files.length > 0 && accepted.length === 0) {
         setPasteError('No files match the current type filter');
+        showToast('No files match the current type filter', 'error');
         setTimeout(() => setPasteError(null), 3000);
       }
     },
-    [onShareFile, pasteTypeFilter]
+    [onShareFile, pasteTypeFilter, showToast]
   );
 
-  // Paste event (Ctrl+V / Cmd+V) – only when Outbox tab is active
+  // Keyboard shortcuts and paste event
   useEffect(() => {
     const handlePaste = (e: ClipboardEvent) => {
       if (activeTab !== 'outbox') return;
@@ -106,9 +114,39 @@ export function RoomView({ onLeaveRoom, onShareFile, onRequestFile, onCancelDown
       e.preventDefault();
       processPastedFiles(files);
     };
+
+    // Keyboard shortcuts
+    const handleKeyDown = (e: KeyboardEvent) => {
+      // Escape to close any open sheet
+      if (e.key === 'Escape') {
+        if (showMembers) setShowMembers(false);
+        else if (showChat) setShowChat(false);
+        else if (showShare) setShowShare(false);
+        else if (showSettings) setShowSettings(false);
+      }
+      
+      // Tab switching: 1 for inbox, 2 for outbox
+      if (e.key === '1' && !e.ctrlKey && !e.metaKey && !e.altKey && !showChat && !showMembers && !showShare && !showSettings) {
+        setActiveTab('inbox');
+      }
+      if (e.key === '2' && !e.ctrlKey && !e.metaKey && !e.altKey && !showChat && !showMembers && !showShare && !showSettings) {
+        setActiveTab('outbox');
+      }
+      
+      // Cmd/Ctrl + C to copy link when share sheet is open
+      if ((e.metaKey || e.ctrlKey) && e.key === 'c' && showShare) {
+        e.preventDefault();
+        copyLink();
+      }
+    };
+
     document.addEventListener('paste', handlePaste);
-    return () => document.removeEventListener('paste', handlePaste);
-  }, [activeTab, processPastedFiles, pasteTypeFilter]);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('paste', handlePaste);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [activeTab, processPastedFiles, pasteTypeFilter, showMembers, showChat, showShare, showSettings]);
 
   // Paste button: Async Clipboard API (for mobile / programmatic paste)
   const handlePasteClick = useCallback(async () => {
@@ -158,32 +196,57 @@ export function RoomView({ onLeaveRoom, onShareFile, onRequestFile, onCancelDown
     try {
       await navigator.clipboard.writeText(shareUrl);
       setCopySuccess(true);
+      showToast('Link copied to clipboard!', 'success');
       setTimeout(() => setCopySuccess(false), 2000);
     } catch (err) {
       console.error('Failed to copy:', err);
+      showToast('Failed to copy link', 'error');
     }
   };
 
   // Handle file selection
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
-    if (files) {
+    if (files && files.length > 0) {
       Array.from(files).forEach((file) => onShareFile(file));
+      showToast(`Sharing ${files.length} file${files.length > 1 ? 's' : ''}`, 'info');
     }
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
     }
   };
 
-  // Handle file drag and drop
-  const handleDrop = (e: React.DragEvent) => {
+  // Handle file drag and drop - using counter to handle nested elements
+  const handleDragEnter = useCallback((e: React.DragEvent) => {
     e.preventDefault();
+    dragCounterRef.current++;
+    if (e.dataTransfer.types.includes('Files')) {
+      setIsDragOver(true);
+    }
+  }, []);
+
+  const handleDragLeave = useCallback((e: React.DragEvent) => {
+    e.preventDefault();
+    dragCounterRef.current--;
+    if (dragCounterRef.current === 0) {
+      setIsDragOver(false);
+    }
+  }, []);
+
+  const handleDrop = useCallback((e: React.DragEvent) => {
+    e.preventDefault();
+    dragCounterRef.current = 0;
     setIsDragOver(false);
     const files = e.dataTransfer.files;
     if (files.length > 0) {
       Array.from(files).forEach((file) => onShareFile(file));
+      showToast(`Sharing ${files.length} file${files.length > 1 ? 's' : ''}`, 'info');
     }
-  };
+  }, [onShareFile, showToast]);
+
+  const handleDragOver = useCallback((e: React.DragEvent) => {
+    e.preventDefault();
+  }, []);
 
   const roomFiles = currentRoom?.files ?? [];
   const roomMessages = currentRoom?.messages ?? [];
@@ -427,14 +490,21 @@ export function RoomView({ onLeaveRoom, onShareFile, onRequestFile, onCancelDown
       {isDragOver && (
         <div
           className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center"
-          onDragOver={(e) => e.preventDefault()}
-          onDragLeave={() => setIsDragOver(false)}
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
           onDrop={handleDrop}
         >
-          <div className="text-center">
-            <FileUp className="w-16 h-16 text-teal-400 mx-auto mb-4" />
+          <motion.div 
+            initial={{ opacity: 0, scale: 0.9 }}
+            animate={{ opacity: 1, scale: 1 }}
+            className="text-center"
+          >
+            <div className="w-24 h-24 rounded-2xl bg-teal-500/20 border-2 border-dashed border-teal-400 flex items-center justify-center mx-auto mb-4">
+              <FileUp className="w-12 h-12 text-teal-400" />
+            </div>
             <p className="text-xl font-semibold text-[var(--text-primary)]">Drop files to share</p>
-          </div>
+            <p className="text-sm text-[var(--text-muted)] mt-1">Files will be shared with all room members</p>
+          </motion.div>
         </div>
       )}
 
@@ -444,10 +514,7 @@ export function RoomView({ onLeaveRoom, onShareFile, onRequestFile, onCancelDown
       {/* Global drag listener */}
       <div
         className="fixed inset-0 z-40 pointer-events-none"
-        onDragOver={(e) => {
-          e.preventDefault();
-          setIsDragOver(true);
-        }}
+        onDragEnter={handleDragEnter}
       />
     </div>
   );
