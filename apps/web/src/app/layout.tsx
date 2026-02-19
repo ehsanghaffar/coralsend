@@ -2,6 +2,8 @@ import type { Metadata, Viewport } from 'next';
 import { ASSETS } from '@/lib/constants';
 import { getSiteUrl } from '@/lib/site';
 import { PWAProvider } from '@/components/PWAProvider';
+import { PerformanceProvider } from '@/components/PerformanceProvider';
+import { ToastProvider } from '@/components/ui';
 import './globals.css';
 
 const siteUrl = getSiteUrl();
@@ -60,9 +62,12 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
-  maximumScale: 1,
-  userScalable: false,
+  // Allow user scaling for accessibility
+  maximumScale: 5,
+  userScalable: true,
   themeColor: '#0f172a',
+  // PWA viewport optimizations
+  viewportFit: 'cover',
 };
 
 export default function RootLayout({
@@ -73,6 +78,12 @@ export default function RootLayout({
   return (
     <html lang="en" suppressHydrationWarning>
       <head>
+        {/* DNS Prefetch for faster connections */}
+        <link rel="dns-prefetch" href="//fonts.googleapis.com" />
+        <link rel="preconnect" href="https://fonts.googleapis.com" />
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
+        
+        {/* Theme initialization script - prevents flash */}
         <script
           dangerouslySetInnerHTML={{
             __html: `(function(){var t=localStorage.getItem('coralsend_theme');if(t==='light'){document.documentElement.classList.add('light');}else if(t==='dark'){document.documentElement.classList.add('dark');}})();`,
@@ -80,7 +91,13 @@ export default function RootLayout({
         />
       </head>
       <body className="font-sans antialiased">
-        <PWAProvider>{children}</PWAProvider>
+        <ToastProvider>
+          <PWAProvider>
+            <PerformanceProvider>
+              {children}
+            </PerformanceProvider>
+          </PWAProvider>
+        </ToastProvider>
       </body>
     </html>
   );
