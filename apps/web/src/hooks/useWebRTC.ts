@@ -172,7 +172,7 @@ export const useWebRTC = () => {
 
   // ============ Cleanup ============
 
-  const cleanup = useCallback(() => {
+  const cleanup = useCallback((shouldResetStore = true) => {
     sendAbortControllers.current.forEach((ac) => ac.abort());
     sendAbortControllers.current.clear();
 
@@ -186,12 +186,16 @@ export const useWebRTC = () => {
 
     // Close WebSocket and clear handlers to prevent state updates after cleanup
     if (ws.current) {
-      ws.current.onclose = null;
-      ws.current.onerror = null;
-      ws.current.onmessage = null;
-      ws.current.onopen = null;
-      ws.current.close();
+      // Use a local variable to avoid race conditions
+      const socket = ws.current;
       ws.current = null;
+      socket.onclose = null;
+      socket.onerror = null;
+      socket.onmessage = null;
+      socket.onopen = null;
+      if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
+        socket.close();
+      }
     }
 
     incomingChunks.current.clear();
@@ -200,7 +204,9 @@ export const useWebRTC = () => {
     requestModes.current.clear();
     lastProgressReported.current.clear();
 
-    useStore.getState().reset();
+    if (shouldResetStore) {
+      useStore.getState().reset();
+    }
   }, []);
 
   // ============ File Actions ============
@@ -840,10 +846,21 @@ export const useWebRTC = () => {
   }, [createPeerConnection]);
 
   // ============ Connection ============
+  
+  const reconnectAttempts = useRef(0);
+  const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const currentRoomIdRef = useRef<string | null>(null);
 
   const connect = useCallback((roomId: string, isCreator: boolean) => {
+    // Clear any pending reconnect timeout
+    if (reconnectTimeoutRef.current) {
+      clearTimeout(reconnectTimeoutRef.current);
+      reconnectTimeoutRef.current = null;
+    }
+
     const deviceId = getDeviceId();
     const displayName = getShortName(deviceId);
+    currentRoomIdRef.current = roomId;
 
     const store = useStore.getState();
     store.setDeviceId(deviceId);
@@ -859,10 +876,18 @@ export const useWebRTC = () => {
     const wsUrl = getSignalingServerUrl();
     console.log('Connecting to signaling server:', wsUrl);
 
-    ws.current = new WebSocket(wsUrl);
+    try {
+      ws.current = new WebSocket(wsUrl);
+    } catch (err) {
+      console.error('Failed to create WebSocket:', err);
+      store.setError('Unable to connect to server');
+      store.setStatus('error');
+      return;
+    }
 
     ws.current.onopen = () => {
       console.log('WebSocket connected');
+      reconnectAttempts.current = 0; // Reset reconnection counter on successful connect
 
       const joinPayload = { deviceId, displayName };
       ws.current?.send(JSON.stringify({
@@ -883,14 +908,41 @@ export const useWebRTC = () => {
 
     ws.current.onerror = (err) => {
       console.error('WebSocket error:', err);
-      store.setError(`Connection failed: ${wsUrl}`);
-      store.setStatus('error');
+      // Don't set error here - let onclose handle it with proper reconnection logic
     };
 
     ws.current.onclose = (event) => {
-      console.log('WebSocket closed:', event.code);
-      if (event.code !== 1000 && store.status !== 'idle') {
-        store.setStatus('disconnected');
+      console.log('WebSocket closed:', event.code, event.reason);
+      
+      const currentStore = useStore.getState();
+      const isInRoom = currentStore.currentRoom?.id === roomId;
+      
+      // Only attempt reconnect if we're still supposed to be in this room
+      if (isInRoom && event.code !== 1000) {
+        const maxReconnectAttempts = 5;
+        const baseDelay = 1000; // Start with 1 second
+        
+        if (reconnectAttempts.current < maxReconnectAttempts) {
+          reconnectAttempts.current++;
+          const delay = Math.min(baseDelay * Math.pow(2, reconnectAttempts.current - 1), 30000); // Max 30s
+          
+          console.log(`Reconnecting in ${delay}ms (attempt ${reconnectAttempts.current}/${maxReconnectAttempts})`);
+          currentStore.setStatus('connecting');
+          
+          reconnectTimeoutRef.current = setTimeout(() => {
+            // Check if still in room before reconnecting
+            if (useStore.getState().currentRoom?.id === roomId) {
+              connect(roomId, false); // Always join as non-creator on reconnect
+            }
+          }, delay);
+        } else {
+          console.error('Max reconnection attempts reached');
+          currentStore.setError('Connection lost. Please refresh to reconnect.');
+          currentStore.setStatus('error');
+        }
+      } else if (!isInRoom) {
+        // User left room, no need to reconnect
+        currentStore.setStatus('idle');
       }
     };
   }, [handleSignalMessage]);
@@ -1119,39 +1171,39 @@ export const useWebRTC = () => {
   // ============ Effects ============
 
   useEffect(() => {
-    return () => cleanup();
+    return () => {
+      if (reconnectTimeoutRef.current) {
+        clearTimeout(reconnectTimeoutRef.current);
+        reconnectTimeoutRef.current = null;
+      }
+      cleanup();
+    };
   }, [cleanup]);
 
-  // Handle visibility change and periodic check for reconnection
+  // Handle visibility change - reconnect only when coming back to the page
   useEffect(() => {
-    const checkConnection = () => {
+    const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
         const store = useStore.getState();
         const { currentRoom, status, deviceId } = store;
 
-        // If we are in a room but disconnected (or error), try to reconnect
-        if (currentRoom && deviceId && (status === 'disconnected' || status === 'error' || !ws.current || ws.current.readyState === WebSocket.CLOSED)) {
-          console.log('Reconnecting to room:', currentRoom.id);
+        // Only reconnect if we're in a room and WebSocket is actually closed (not just connecting)
+        const isWsClosed = !ws.current || ws.current.readyState === WebSocket.CLOSED;
+        const shouldReconnect = currentRoom && deviceId && isWsClosed && status !== 'connecting';
+        
+        if (shouldReconnect) {
+          console.log('Page visible - reconnecting to room:', currentRoom.id);
+          // Reset reconnect attempts since this is user-initiated (they came back to the page)
+          reconnectAttempts.current = 0;
           connect(currentRoom.id, false);
         }
       }
     };
 
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
-        // Immediate check when becoming visible
-        checkConnection();
-      }
-    };
-
-    // Check periodically (every 5 seconds)
-    const intervalId = setInterval(checkConnection, 5000);
-
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
-      clearInterval(intervalId);
     };
   }, [connect]);
 
