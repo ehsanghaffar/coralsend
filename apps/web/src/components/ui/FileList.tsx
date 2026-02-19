@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useCallback } from 'react';
 import { cn, formatFileSize, getFileIcon } from '@/lib/utils';
 import { useStore, type FileMetadata } from '@/store/store';
 import { getInitials, getAvatarColor } from '@/lib/deviceId';
@@ -318,29 +318,29 @@ export function FileList({ direction, onDownload, onCancelDownload, onCopyTextFi
     return Array.from(unique.entries()).map(([id, name]) => ({ id, label: name, icon: User }));
   }, [files]);
 
-  // Filter and sort files
-  const filteredFiles = useMemo(() => {
-    let result = [...files];
-
-    // Status filter
+  // Filter and sort files - using useCallback for filter functions to maintain stable references
+  const filterByStatus = useCallback((file: FileMetadata) => {
     if (statusFilter === 'pending') {
-      result = result.filter((f) => f.status === 'available' || f.status === 'downloading');
+      return file.status === 'available' || file.status === 'downloading';
     } else if (statusFilter === 'completed') {
-      result = result.filter((f) => f.status === 'completed');
+      return file.status === 'completed';
     }
+    return true;
+  }, [statusFilter]);
 
-    // Type filter
-    if (typeFilter !== 'all') {
-      const category = fileTypeCategories.find((c) => c.id === typeFilter);
-      if (category?.match) {
-        result = result.filter((f) => category.match(f.type));
-      }
-    }
+  const filterByType = useCallback((file: FileMetadata) => {
+    if (typeFilter === 'all') return true;
+    const category = fileTypeCategories.find((c) => c.id === typeFilter);
+    return category?.match ? category.match(file.type) : true;
+  }, [typeFilter]);
 
-    // User filter
-    if (userFilter !== 'all') {
-      result = result.filter((f) => f.uploaderId === userFilter);
-    }
+  const filterByUser = useCallback((file: FileMetadata) => {
+    if (userFilter === 'all') return true;
+    return file.uploaderId === userFilter;
+  }, [userFilter]);
+
+  const filteredFiles = useMemo(() => {
+    const result = files.filter(filterByStatus).filter(filterByType).filter(filterByUser);
 
     // Sort
     switch (sortBy) {
@@ -356,7 +356,7 @@ export function FileList({ direction, onDownload, onCancelDownload, onCopyTextFi
     }
 
     return result;
-  }, [files, statusFilter, typeFilter, userFilter, sortBy]);
+  }, [files, filterByStatus, filterByType, filterByUser, sortBy]);
 
   const hasFilters = statusFilter !== 'all' || typeFilter !== 'all' || userFilter !== 'all';
 
