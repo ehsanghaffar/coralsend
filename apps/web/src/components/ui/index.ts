@@ -17,3 +17,4 @@ export { RoomSettings } from './RoomSettings';
 export { SocialLinks } from './SocialLinks';
 export { CreateRoomButton } from './CreateRoomButton';
 export { ThemeToggle } from './ThemeToggle';
+export { ToastProvider, useToast } from './Toast';
